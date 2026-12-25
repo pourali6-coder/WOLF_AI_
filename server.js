@@ -542,11 +542,24 @@ app.post("/api/chat", auth, async (req, res) => {
 });
 
 // نمایش فایل‌های سایت
-app.use(express.static(path.join(__dirname, "public")));
-
+// نمایش سایت از پوشه اصلی پروژه
 app.get("/", (req, res) => {
- res.sendFile(path.join(__dirname, "index.html"));
+  res.sendFile(path.join(__dirname, "index.html"));
 });
+
+// جلوگیری از دسترسی مستقیم به فایل‌های حساس
+app.use((req, res, next) => {
+  if (/^\/(server\.js|package\.json|package-lock\.json)$/i.test(req.path)) {
+    return res.sendStatus(404);
+  }
+  next();
+});
+
+// فایل‌های جانبی سایت
+app.use(express.static(__dirname, {
+  index: false,
+  dotfiles: "deny"
+}));
 
 // مدیریت خطا
 app.use((err, req, res, next) => {
