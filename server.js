@@ -1,4 +1,3 @@
-
 const express = require("express");
 const http = require("http");
 const path = require("path");
@@ -400,49 +399,74 @@ app.delete("/api/projects/:id", auth, async (req, res) => {
   }
 });
 
-// ارتباط با هوش مصنوعی
+// ارتباط با هوش مصنوعی از طریق Cloudflare Workers AI
 async function askAI(messages) {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
-    const error = new Error("کلید API روی سرور تنظیم نشده است.");
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const model = process.env.AI_MODEL || "@cf/google/gemma-4-26b-a4b-it";
+
+  if (!apiToken || !accountId) {
+    const error = new Error("تنظیمات Cloudflare روی سرور کامل نیست.");
     error.status = 503;
     throw error;
   }
 
-  const baseUrl = (
-    process.env.OPENAI_BASE_URL || "https://api.openai.com/v1"
-  ).replace(/\/+$/, "");
+  const endpoint =
+    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
 
-  const response = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${apiKey}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      model: process.env.OPENAI_MODEL || "gpt-4o-mini",
-      messages: [
-        {
-          role: "system",
-          content: "تو WOLF AI هستی؛ یک دستیار هوشمند، دقیق و مفید. به زبان کاربر پاسخ بده."
-        },
-        ...messages
-      ],
-      temperature: 0.7
-    })
-  });
+  let response;
+  try {
+    response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${apiToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          {
+            role: "system",
+            content: "تو WOLF AI هستی؛ یک دستیار هوشمند، دقیق و مفید. به زبان کاربر پاسخ بده."
+          },
+          ...messages
+        ],
+        temperature: 0.7
+      }),
+      signal: AbortSignal.timeout(90000)
+    });
+  } catch (networkError) {
+    console.error("Cloudflare network error:", networkError.message);
+    const error = new Error("ارتباط با سرویس هوش مصنوعی برقرار نشد. دوباره تلاش کن.");
+    error.status = 502;
+    throw error;
+  }
 
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    console.error("AI provider error:", data);
-    const error = new Error("سرویس هوش مصنوعی پاسخ نداد. تنظیمات API را بررسی کن.");
+    console.error("Cloudflare AI error:", {
+      status: response.status,
+      errors: data.errors || data.error || data.message || null
+    });
+
+    let message = "سرویس هوش مصنوعی پاسخ نداد. تنظیمات Cloudflare را بررسی کن.";
+    if (response.status === 401 || response.status === 403) {
+      message = "دسترسی Cloudflare معتبر نیست؛ API Token و مجوزهای آن را بررسی کن.";
+    } else if (response.status === 404) {
+      message = "مدل انتخاب‌شده در Cloudflare پیدا نشد؛ مقدار AI_MODEL را بررسی کن.";
+    } else if (response.status === 429) {
+      message = "سهمیه یا محدودیت درخواست Cloudflare فعلاً تمام شده است. کمی بعد دوباره تلاش کن.";
+    }
+
+    const error = new Error(message);
     error.status = 502;
     throw error;
   }
 
   const answer = data.choices?.[0]?.message?.content;
-  if (!answer) {
+  if (!answer || typeof answer !== "string") {
+    console.error("Cloudflare returned an unexpected response:", data);
     const error = new Error("پاسخ معتبری از هوش مصنوعی دریافت نشد.");
     error.status = 502;
     throw error;
